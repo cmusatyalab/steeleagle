@@ -53,7 +53,7 @@ func main() {
 	}
 	if len(errs) > 0 {
 		for _, e := range errs {
-			fmt.Fprintln(os.Stderr, formatError(e))
+			fmt.Fprintln(os.Stderr, e.Format())
 		}
 		os.Exit(1)
 	}
@@ -84,7 +84,11 @@ func compileDsl(args []string) []*buildtools.CompileError {
 	if err != nil {
 		return []*buildtools.CompileError{{Err: err}}
 	}
-	return compiler.Compile(compiler.FromFile(fs.Arg(0)), append(options, buildtools.WithOutputFile(*out))...)
+	warnings, errs := compiler.Compile(compiler.FromFile(fs.Arg(0)), append(options, buildtools.WithOutputFile(*out))...)
+	for _, w := range warnings {
+		fmt.Fprintln(os.Stderr, "warning: "+w.Format())
+	}
+	return errs
 }
 
 // inputFiles are the paths of the optional input files both modes take.
@@ -130,17 +134,4 @@ func (f *inputFiles) options() ([]buildtools.Option, error) {
 		options = append(options, in.option(data))
 	}
 	return options, nil
-}
-
-// formatError formats a compile error as "file:line: error", leaving out
-// whatever location it doesn't have.
-func formatError(e *buildtools.CompileError) string {
-	switch {
-	case e.File != "" && e.LineNo > 0:
-		return fmt.Sprintf("%s:%d: %v", e.File, e.LineNo, e.Err)
-	case e.File != "":
-		return fmt.Sprintf("%s: %v", e.File, e.Err)
-	default:
-		return e.Err.Error()
-	}
 }

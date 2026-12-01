@@ -14,6 +14,7 @@ import (
 
 	"github.com/cmusatyalab/steeleagle/sdk"
 	"github.com/cmusatyalab/steeleagle/sdk/buildtools"
+	"github.com/cmusatyalab/steeleagle/sdk/dsl/compiler/analysis"
 	"github.com/cmusatyalab/steeleagle/sdk/dsl/compiler/linker"
 	"github.com/cmusatyalab/steeleagle/sdk/dsl/compiler/loader"
 	"github.com/cmusatyalab/steeleagle/sdk/dsl/compiler/parser"
@@ -75,15 +76,16 @@ func (w *Workspace) Close() {
 
 // Compile compiles a mission from src (see FromFile, FromSource and
 // FromJson) into a binary, in a temporary workspace with the default
-// environment.
-func Compile(src Source, options ...buildtools.Option) []*buildtools.CompileError {
+// environment. It returns the warnings the mission's analyses found, which
+// don't stop the compile, and the errors that did.
+func Compile(src Source, options ...buildtools.Option) (warnings []*buildtools.Warning, errs []*buildtools.CompileError) {
 	m, errs := newMission(src, options)
 	if len(errs) > 0 {
-		return errs
+		return nil, errs
 	}
 	w, err := NewWorkspace(nil)
 	if err != nil {
-		return []*buildtools.CompileError{{Err: err}}
+		return nil, []*buildtools.CompileError{{Err: err}}
 	}
 	defer w.Close()
 	return w.compile(m)
@@ -107,11 +109,13 @@ func Load(src Source, options ...buildtools.Option) ([]byte, []*buildtools.Compi
 }
 
 // Compile compiles a mission from src (see FromFile, FromSource and
-// FromJson) into a binary in this workspace.
-func (w *Workspace) Compile(src Source, options ...buildtools.Option) []*buildtools.CompileError {
+// FromJson) into a binary in this workspace. It returns the warnings the
+// mission's analyses found, which don't stop the compile, and the errors
+// that did.
+func (w *Workspace) Compile(src Source, options ...buildtools.Option) (warnings []*buildtools.Warning, errs []*buildtools.CompileError) {
 	m, errs := newMission(src, options)
 	if len(errs) > 0 {
-		return errs
+		return nil, errs
 	}
 	return w.compile(m)
 }
@@ -168,20 +172,29 @@ func checkRole(role *parser.RoleStanza, manifest *sdk.ManifestFile) *buildtools.
 	return nil
 }
 
-// compile links m against its type registry, generates the mission script
-// using the mission template, and then builds it using go build to the
-// output destination.
-func (w *Workspace) compile(m *mission) []*buildtools.CompileError {
+// compile links m against its type registry, analyzes it, and builds it.
+// It returns the analyses' warnings, and the errors that stopped the
+// compile.
+func (w *Workspace) compile(m *mission) (warnings []*buildtools.Warning, errs []*buildtools.CompileError) {
 	// Load types
 	registry, overlay, errs := w.load(m)
 	if len(errs) > 0 {
-		return errs
+		return nil, errs
 	}
 	// Link against the registry
 	ir, errs := linker.Link(m.ast, registry)
 	if len(errs) > 0 {
-		return errs
+		return nil, errs
 	}
+	// Analyze the mission
+	warnings = analysis.Check(m.ast)
+	return warnings, w.build(m, ir, overlay)
+}
+
+// build generates the mission script for m from ir using the mission
+// template, and then builds it with overlay using go build to the output
+// destination.
+func (w *Workspace) build(m *mission, ir *linker.IR, overlay map[string][]byte) []*buildtools.CompileError {
 	if err := generate(ir, m.cfg, w.Dir); err != nil {
 		return []*buildtools.CompileError{{Err: err, File: "main.go"}}
 	}

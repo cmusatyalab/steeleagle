@@ -246,16 +246,17 @@ func TestParseMissionResolvesOverridesFromWorkingDir(t *testing.T) {
 // TestCompileParseErrors checks that a missing mission file, a syntax
 // error in source text, malformed JSON and a nil Source are reported.
 func TestCompileParseErrors(t *testing.T) {
-	if errs := Compile(FromFile(filepath.Join(t.TempDir(), "missing.dsl"))); len(errs) == 0 {
+	if _, errs := Compile(FromFile(filepath.Join(t.TempDir(), "missing.dsl"))); len(errs) == 0 {
 		t.Error("Compile(missing file) errors = none, want one")
 	}
-	if errs := Compile(FromJson([]byte("{"))); len(errs) == 0 {
+	if _, errs := Compile(FromJson([]byte("{"))); len(errs) == 0 {
 		t.Error("Compile(malformed JSON) errors = none, want one")
 	}
-	if errs := Compile(FromSource([]byte("Mission:\nStart\n"))); len(errs) == 0 {
+	if _, errs := Compile(FromSource([]byte("Mission:\nStart\n"))); len(errs) == 0 {
 		t.Error("Compile(source syntax error) errors = none, want one")
 	}
-	requireErrorContaining(t, Compile(nil), "no mission given")
+	_, errs := Compile(nil)
+	requireErrorContaining(t, errs, "no mission given")
 }
 
 // TestInstallModulesOverride checks that an overridden module is required
@@ -445,7 +446,7 @@ func TestLoadCapScrubsSdk(t *testing.T) {
 func TestCompileEndToEndJson(t *testing.T) {
 	skipIfShort(t)
 	out := filepath.Join(t.TempDir(), "mission.bin")
-	errs := Compile(FromJson(mustMissionJson(t)),
+	_, errs := Compile(FromJson(mustMissionJson(t)),
 		buildtools.WithManifest([]byte(testManifest)), buildtools.WithGeoJson([]byte(testGeoJson)), buildtools.WithOutputFile(out))
 	if len(errs) > 0 {
 		t.Fatalf("Compile() errors = %v", errs)
@@ -483,11 +484,31 @@ Mission:
 Start patrol
 `, actionsPkg, paramsPkgPath)
 	out := filepath.Join(t.TempDir(), "mission")
-	if errs := Compile(FromFile(path), buildtools.WithGeoJson([]byte(testGeoJson)), buildtools.WithOutputFile(out)); len(errs) > 0 {
+	if _, errs := Compile(FromFile(path), buildtools.WithGeoJson([]byte(testGeoJson)), buildtools.WithOutputFile(out)); len(errs) > 0 {
 		t.Fatalf("Compile() errors = %v", errs)
 	}
 	if _, err := os.Stat(out); err != nil {
 		t.Errorf("compiled binary missing: %v", err)
+	}
+}
+
+// TestCompileReportsWarnings checks that a mission with an unreachable
+// action still compiles, and that the action is returned as a warning.
+func TestCompileReportsWarnings(t *testing.T) {
+	skipIfShort(t)
+	path := linkedMission(t, `Actions:
+    actions.TakeOff takeoff()
+    actions.Land land()
+Mission:
+Start takeoff
+`, actionsPkg)
+	out := filepath.Join(t.TempDir(), "mission")
+	warnings, errs := Compile(FromFile(path), buildtools.WithOutputFile(out))
+	if len(errs) > 0 {
+		t.Fatalf("Compile() errors = %v", errs)
+	}
+	if len(warnings) != 1 || warnings[0].Decl != "land" {
+		t.Errorf("warnings = %v, want one for land", warnings)
 	}
 }
 
@@ -551,13 +572,13 @@ func TestNewWorkspaceEnv(t *testing.T) {
 // reported before a workspace is created.
 func TestCompileWorkspaceError(t *testing.T) {
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
-	if errs := Compile(FromSource([]byte(testMissionBody))); len(errs) == 0 {
+	if _, errs := Compile(FromSource([]byte(testMissionBody))); len(errs) == 0 {
 		t.Error("Compile() errors = none, want one for the missing temp directory")
 	}
 	if _, errs := Load(FromSource([]byte(testMissionBody))); len(errs) == 0 {
 		t.Error("Load() errors = none, want one for the missing temp directory")
 	}
-	errs := Compile(FromSource([]byte("Mission:\nStart\n")))
+	_, errs := Compile(FromSource([]byte("Mission:\nStart\n")))
 	if len(errs) != 1 || strings.Contains(errs[0].Error(), "missing") {
 		t.Errorf("Compile(syntax error) errors = %v, want only the syntax error", errs)
 	}
@@ -589,7 +610,7 @@ func TestCompileCrossArch(t *testing.T) {
 		t.Fatalf("Load() errors = %v", errs)
 	}
 	out := filepath.Join(t.TempDir(), "mission")
-	if errs := w.Compile(FromFile(path), buildtools.WithOutputFile(out)); len(errs) > 0 {
+	if _, errs := w.Compile(FromFile(path), buildtools.WithOutputFile(out)); len(errs) > 0 {
 		t.Fatalf("Compile() errors = %v", errs)
 	}
 	f, err := elf.Open(out)
@@ -700,12 +721,13 @@ func TestLoadResetsModule(t *testing.T) {
 // Role is accepted.
 func TestCompileRoleNotInManifest(t *testing.T) {
 	src := "Role Scout:\n" + testMissionBody
-	errs := Compile(FromSource([]byte(src)), buildtools.WithManifest([]byte(testManifest)))
+	_, errs := Compile(FromSource([]byte(src)), buildtools.WithManifest([]byte(testManifest)))
 	requireErrorContaining(t, errs, "role Scout is not declared in the manifest")
 	if errs[0].LineNo != 1 {
 		t.Errorf("error at line %d, want 1", errs[0].LineNo)
 	}
-	requireErrorContaining(t, Compile(FromSource([]byte(src))), "role Scout is not declared in the manifest")
+	_, errs = Compile(FromSource([]byte(src)))
+	requireErrorContaining(t, errs, "role Scout is not declared in the manifest")
 
 	m, errs := newMission(FromSource([]byte("Role Patroller:\n"+testMissionBody)), []buildtools.Option{buildtools.WithManifest([]byte(testManifest))})
 	if len(errs) > 0 || m.ast.Role.Name != "Patroller" {
@@ -881,7 +903,7 @@ Mission:
 Start patrol
 `
 	out := filepath.Join(t.TempDir(), "mission")
-	if errs := w.Compile(FromSource([]byte(src)), buildtools.WithGeoJson([]byte(testGeoJson)), buildtools.WithOutputFile(out)); len(errs) > 0 {
+	if _, errs := w.Compile(FromSource([]byte(src)), buildtools.WithGeoJson([]byte(testGeoJson)), buildtools.WithOutputFile(out)); len(errs) > 0 {
 		t.Fatalf("Compile() errors = %v", errs)
 	}
 	requireStatic(t, out)
