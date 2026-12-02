@@ -7,7 +7,6 @@ import (
 
 	"github.com/cmusatyalab/steeleagle/sdk"
 	"github.com/cmusatyalab/steeleagle/sdk/dsl"
-	"github.com/looplab/fsm"
 	"google.golang.org/grpc"
 )
 
@@ -17,10 +16,9 @@ import (
 // triggered with no transition target, the mission ends.
 const doneEvent = "done"
 
-// DslFsm executes a compiled DSL mission as a finite state machine,
-// built with looplab/fsm.
+// DslFsm executes a compiled DSL mission as a finite state machine.
 type DslFsm struct {
-	fsm         *fsm.FSM
+	start       string                       // the action the mission starts at
 	transitions map[string]map[string]string // action -> event -> next action
 	actions     map[string]dsl.Action
 	events      map[string]dsl.Event
@@ -43,7 +41,8 @@ func NewDslFsm(
 	data dsl.MissionData,
 	conn *grpc.ClientConn,
 ) *DslFsm {
-	d := &DslFsm{
+	return &DslFsm{
+		start:       start,
 		transitions: transitions,
 		actions:     actions,
 		events:      events,
@@ -51,26 +50,6 @@ func NewDslFsm(
 		conn:        conn,
 		done:        make(chan error, 1),
 	}
-	d.fsm = fsm.NewFSM(start, fsmEvents(transitions), fsm.Callbacks{
-		"enter_state": func(_ context.Context, e *fsm.Event) {
-			d.data.Log.Info().Str("from", e.Src).Str("to", e.Dst).Str("event", e.Event).Msg("state transition")
-			d.enterState(e.Dst)
-		},
-	})
-	return d
-}
-
-// fsmEvents flattens transitions into looplab/fsm's EventDesc form: one
-// EventDesc per (action, event) rule, sourced from the action the rule is
-// declared under and destined for the action it names.
-func fsmEvents(transitions map[string]map[string]string) []fsm.EventDesc {
-	var descs []fsm.EventDesc
-	for action, rules := range transitions {
-		for event, next := range rules {
-			descs = append(descs, fsm.EventDesc{Name: event, Src: []string{action}, Dst: next})
-		}
-	}
-	return descs
 }
 
 // Start begins mission execution at the FSM's start action and blocks until
@@ -79,8 +58,8 @@ func fsmEvents(transitions map[string]map[string]string) []fsm.EventDesc {
 // reports an error.
 func (d *DslFsm) Start(ctx context.Context) error {
 	d.rootCtx = ctx
-	d.data.Log.Info().Str("state", d.fsm.Current()).Msg("mission started")
-	d.enterState(d.fsm.Current())
+	d.data.Log.Info().Str("state", d.start).Msg("mission started")
+	d.enterState(d.start)
 	return <-d.done
 }
 
@@ -153,21 +132,20 @@ func (d *DslFsm) enterState(state string) {
 	}
 }
 
-// fireEvent fires name on the underlying FSM from state. When name is the
-// synthetic "done" event and state has no matching rule for it, that means
-// state is a terminal action, so the mission has completed normally rather
-// than failed. Any other error firing the event aborts the mission.
+// fireEvent takes state's rule for the event name: it enters the action the
+// rule leads to, which may be state itself, running its action again. When
+// name is the synthetic "done" event and state has no rule for it, state is
+// a terminal action, so the mission has completed normally. Any other event
+// without a rule aborts the mission.
 func (d *DslFsm) fireEvent(state, name string) {
-	err := d.fsm.Event(context.Background(), name)
-	if err == nil {
-		return
+	next, ok := d.transitions[state][name]
+	switch {
+	case ok:
+		d.data.Log.Info().Str("from", state).Str("to", next).Str("event", name).Msg("state transition")
+		d.enterState(next)
+	case name == doneEvent:
+		d.finish(nil)
+	default:
+		d.finish(fmt.Errorf("no rule for %q from %q", name, state))
 	}
-	if name == doneEvent {
-		switch err.(type) {
-		case fsm.InvalidEventError, fsm.UnknownEventError:
-			d.finish(nil)
-			return
-		}
-	}
-	d.finish(fmt.Errorf("firing %q from %q: %w", name, state, err))
 }

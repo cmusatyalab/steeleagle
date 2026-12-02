@@ -3,6 +3,7 @@ package fsm
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,6 +95,70 @@ func TestStartReturnsEventMonitorError(t *testing.T) {
 	err := d.Start(context.Background())
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("Start() = %v, want error wrapping %v", err, wantErr)
+	}
+}
+
+// TestStartRepeatsActionOnDoneRuleToItself checks that a "done" rule from
+// an action to itself runs the action again each time it finishes, instead
+// of aborting the mission.
+func TestStartRepeatsActionOnDoneRuleToItself(t *testing.T) {
+	stop := errors.New("stop")
+	var runs atomic.Int32
+	actions := map[string]dsl.Action{
+		"patrol": &fakeAction{execute: func(v sdk.Vehicle) error {
+			if runs.Add(1) == 3 {
+				return stop // end the mission on the third run
+			}
+			return nil
+		}},
+	}
+	transitions := map[string]map[string]string{"patrol": {"done": "patrol"}}
+	d := NewDslFsm("patrol", transitions, actions, nil, dsl.MissionData{}, nil)
+
+	if err := d.Start(context.Background()); !errors.Is(err, stop) {
+		t.Fatalf("Start() = %v, want error wrapping %v", err, stop)
+	}
+	if got := runs.Load(); got != 3 {
+		t.Errorf("patrol ran %d times, want 3", got)
+	}
+}
+
+// TestStartRestartsActionOnEventRuleToItself checks that an event rule from
+// an action to itself cancels the running action and starts it again.
+func TestStartRestartsActionOnEventRuleToItself(t *testing.T) {
+	var entries, fired atomic.Int32
+	firstStarted := make(chan struct{})
+	actions := map[string]dsl.Action{
+		"patrol": &fakeAction{execute: func(v sdk.Vehicle) error {
+			if entries.Add(1) == 1 {
+				// The first entry runs until the event cancels it
+				close(firstStarted)
+				<-v.Ctx().Done()
+				return v.Ctx().Err()
+			}
+			return nil // any later entry finishes, ending the mission
+		}},
+	}
+	events := map[string]dsl.Event{
+		"lowbatt": &fakeEvent{monitor: func(v sdk.Vehicle) (bool, error) {
+			if fired.Add(1) == 1 {
+				// Fire once, but only after the first entry's action has
+				// started, since goroutines can start in any order
+				<-firstStarted
+				return true, nil
+			}
+			<-v.Ctx().Done()
+			return false, nil
+		}},
+	}
+	transitions := map[string]map[string]string{"patrol": {"lowbatt": "patrol"}}
+	d := NewDslFsm("patrol", transitions, actions, events, dsl.MissionData{}, nil)
+
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("Start() = %v, want nil", err)
+	}
+	if got := entries.Load(); got != 2 {
+		t.Errorf("patrol was entered %d times, want 2", got)
 	}
 }
 
