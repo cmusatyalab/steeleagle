@@ -1,6 +1,8 @@
 package analysis
 
 import (
+	"fmt"
+
 	"github.com/cmusatyalab/steeleagle/sdk/buildtools"
 	"github.com/cmusatyalab/steeleagle/sdk/dsl/compiler/parser"
 )
@@ -10,11 +12,6 @@ import (
 // enters, and every event that no reachable action has a rule for. ast
 // must already be linked, so every name its Mission stanza uses is
 // declared.
-//
-// The analysis assumes every rule can be taken, i.e. that every action can
-// finish and every event can fire. That covers every run the mission really
-// has, so everything reported is truly unreachable. An action reachable
-// only through an event that never fires in practice isn't reported.
 func Reachability(ast *parser.Ast) []*buildtools.Warning {
 	start := ast.Mission.Start
 	if start == "" {
@@ -25,17 +22,34 @@ func Reachability(ast *parser.Ast) []*buildtools.Warning {
 	var warnings []*buildtools.Warning
 	for _, decl := range ast.Actions.Decls {
 		if !reached[decl.Name] {
-			warnings = append(warnings, warning(decl, "action %s is unreachable from the Start action %s", decl.Name, start))
+			msg := fmt.Sprintf("action %s is unreachable from the Start action %s", decl.Name, start)
+			newWarning := &buildtools.Warning{
+				Msg:    msg,
+				File:   decl.Pos.Filename,
+				Decl:   decl.Name,
+				LineNo: uint32(decl.Pos.Line),
+			}
+			warnings = append(warnings, newWarning)
 		}
 	}
 	monitored := monitoredEvents(ast.Mission, reached)
 	for _, decl := range ast.Events.Decls {
+		var msg string
 		switch {
 		case decl.Name == doneEvent:
-			warnings = append(warnings, warning(decl, "event %s is never monitored: a %s rule always means its action finished", decl.Name, doneEvent))
+			msg = fmt.Sprintf("event %s is never monitored: a %s rule always means its action finished", decl.Name, doneEvent)
 		case !monitored[decl.Name]:
-			warnings = append(warnings, warning(decl, "event %s is never monitored: no reachable action has a rule for it", decl.Name))
+			msg = fmt.Sprintf("event %s is never monitored: no reachable action has a rule for it", decl.Name)
+		default:
+			continue // the event is monitored
 		}
+		newWarning := &buildtools.Warning{
+			Msg:    msg,
+			File:   decl.Pos.Filename,
+			Decl:   decl.Name,
+			LineNo: uint32(decl.Pos.Line),
+		}
+		warnings = append(warnings, newWarning)
 	}
 	return warnings
 }
